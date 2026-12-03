@@ -8,22 +8,28 @@
 //
 // What this program does: it copies POST.json — the file at this repository's
 // root holding the X post's address — into the grader's output directory.
+// Before copying, it checks the file holds a real X post address
+// (https://x.com/<handle>/status/<digits>), so a placeholder or a mistyped
+// address fails loudly here instead of reaching the grader.
 // Nothing else. No network, no clock, no files outside the repository.
-// It prints nothing on success and exits 1 if the copy fails.
+// It prints nothing on success and exits 1 if the check or the copy fails.
 
-import { copyFileSync, mkdirSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const botDir = process.env.MAKEFUN_BOT_DIR ?? "/bot";
 const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
+const postPath = join(resolve(botDir), "POST.json");
 
 try {
+  const post = JSON.parse(readFileSync(postPath, "utf8"));
+  const url = typeof post?.url === "string" ? post.url : "";
+  if (!/^https:\/\/x\.com\/[^/]+\/status\/\d+$/.test(url)) {
+    throw new Error(`POST.json does not hold a real X post address: ${url}`);
+  }
   mkdirSync(resolve(outDir), { recursive: true });
-  copyFileSync(
-    join(resolve(botDir), "POST.json"),
-    join(resolve(outDir), "POST.json"),
-  );
+  copyFileSync(postPath, join(resolve(outDir), "POST.json"));
 } catch (err) {
-  console.error(`STAR SNATCH entry: failed to copy POST.json: ${err}`);
+  console.error(`STAR SNATCH entry: failed to hand in POST.json: ${err}`);
   process.exit(1);
 }
