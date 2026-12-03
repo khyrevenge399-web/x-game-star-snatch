@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>STAR SNATCH — catch the stars, dodge the meteors</title>
+<style>
+  html,body{margin:0;padding:0;background:#0b0620;height:100%;overflow:hidden}
+  canvas{display:block;margin:0 auto;touch-action:none}
+</style>
+</head>
+<body>
+<canvas id="game" width="1080" height="1920"></canvas>
+<script>
+"use strict";
+/* STAR SNATCH — a tiny one-button arcade catcher.
+   Built from one prompt in a single session for the make.fun X bounty.
+   Move the rocket bucket, catch golden stars (+10), dodge red meteors.
+   3 lives. Speed ramps up. No dependencies, no network. */
+const cv = document.getElementById('game');
+const ctx = cv.getContext('2d');
+const W = 1080, H = 1920;
+
+// --- tiny seeded RNG so the demo run is reproducible ---
+let seed = 1337;
+function rnd(){ seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; }
+
+// --- game state ---
+const G = {
+  mode: 'title',           // title | playing | over
+  score: 0, combo: 0, best: 0, lives: 3,
+  px: W/2,                 // catcher x (centre)
+  pw: 260,                 // catcher width
+  py: H - 260,
+  speed: 26,               // catcher move speed px/frame
+  items: [],               // falling {x,y,vy,kind:'star'|'meteor'|'gem',r,rot,vr}
+  spawnT: 0, time: 0, frame: 0,
+  shake: 0, flash: 0, msg: '', msgT: 0,
+  keys: {}, pointerX: null,
+  auto: false,             // autoplay demo (the filmed run)
+  overT: 0
+};
+const params = new URLSearchParams(location.search);
+if (params.get('demo') === '1') G.auto = true;
+if (params.get('seed')) seed = parseInt(params.get('seed'), 10) || 1337;
+
+function reset(){
+  G.score = 0; G.combo = 0; G.lives = 3; G.items = [];
+  G.px = W/2; G.spawnT = 0; G.time = 0; G.shake = 0; G.flash = 0;
+  G.msg = ''; G.msgT = 0; G.mode = 'playing';
+}
+function startGame(){ reset(); }
+
+function spawn(){
+  const r = rnd();
+  const kind = r < 0.62 ? 'star' : (r < 0.92 ? 'meteor' : 'gem');
+  const lvl = 1 + Math.floor(G.time / 12);          // difficulty ramps
+  const vy = (5.2 + rnd()*2.4 + lvl*0.55) * (kind==='meteor' ? 1.25 : 1);
+  G.items.push({ x: 70 + rnd()*(W-140), y: -60, vy,
+    kind, r: kind==='gem' ? 34 : (kind==='meteor' ? 44 : 38),
+    rot: rnd()*Math.PI*2, vr: (rnd()-0.5)*0.12 });
+}
+
+function update(){
+  if (G.mode !== 'playing') return;
+  G.time += 1/60; G.frame++;
+  // --- catcher movement: keys / pointer / autoplay ---
+  let dir = 0;
+  if (G.keys['ArrowLeft'] || G.keys['a'] || G.keys['A']) dir -= 1;
+  if (G.keys['ArrowRight'] || G.keys['d'] || G.keys['D']) dir += 1;
+  if (G.pointerX !== null) {
+    const dx = G.pointerX - G.px;
+    if (Math.abs(dx) > 8) dir = Math.sign(dx) * Math.min(1, Math.abs(dx)/90);
+  }
+  if (G.auto) {
+    // chase the lowest star/gem, flee the lowest meteor above the catcher
+    let target = null, danger = null;
+    for (const it of G.items) {
+      if (it.y > G.py - 560 && it.y < G.py) {
+        if ((it.kind==='star'||it.kind==='gem') && (!target || it.y > target.y)) target = it;
+        if (it.kind==='meteor' && (!danger || it.y > danger.y)) danger = it;
+      }
+    }
+    if (danger && Math.abs(danger.x - G.px) < 190 && (!target || danger.y > target.y - 60)) {
+      dir = danger.x > G.px ? -1 : 1;                 // dodge!
+    } else if (target) {
+      const dx = target.x - G.px;
+      dir = Math.abs(dx) > 10 ? Math.sign(dx) * Math.min(1, Math.abs(dx)/110) : 0;
+    }
+  }
+  G.px += dir * G.speed;
+  G.px = Math.max(G.pw/2 + 10, Math.min(W - G.pw/2 - 10, G.px));
+
+  // --- spawn ---
+  G.spawnT -= 1/60;
+  if (G.spawnT <= 0) { spawn(); G.spawnT = Math.max(0.28, 0.72 - G.time*0.008); }
+
+  // --- items ---
+  for (let i = G.items.length - 1; i >= 0; i--) {
+    const it = G.items[i];
+    it.y += it.vy; it.rot += it.vr;
+    const caught = it.y + it.r > G.py - 40 && it.y - it.r < G.py + 70
+      && Math.abs(it.x - G.px) < G.pw/2 + it.r*0.5;
+    if (caught) {
+      if (it.kind === 'meteor') {
+        G.lives--; G.combo = 0; G.shake = 22; G.flash = 14;
+        G.msg = 'OUCH! METEOR!'; G.msgT = 50;
+        if (G.lives <= 0) { gameOver(); }
+      } else {
+        G.combo++;
+        const pts = it.kind === 'gem' ? 50 : 10;
+        G.score += pts + Math.min(G.combo, 8) * 2;
+        G.msg = it.kind === 'gem' ? '+50 GEM!' : (G.combo >= 5 ? 'COMBO x' + G.combo + '!' : '+' + pts);
+        G.msgT = 34;
+      }
+      G.items.splice(i, 1);
+    } else if (it.y > H + 80) {
+      if (it.kind === 'star') G.combo = 0;   // dropped a star breaks the combo
+      G.items.splice(i, 1);
+    }
+  }
+  if (G.shake > 0) G.shake *= 0.88;
+  if (G.flash > 0) G.flash--;
+  if (G.msgT > 0) G.msgT--;
+}
+
+function gameOver(){
+  G.mode = 'over'; G.overT = 0;
+  if (G.score > G.best) G.best = G.score;
+  if (G.auto) { setTimeout(() => { if (G.mode === 'over') startGame(); }, 1600); }
+}
+
+// --- drawing ---
+function starPath(x, y, r, rot, points){
+  ctx.beginPath();
+  for (let i = 0; i < points*2; i++) {
+    const rr = i % 2 === 0 ? r : r*0.45;
+    const a = rot + i*Math.PI/points - Math.PI/2;
+    const sx = x + Math.cos(a)*rr, sy = y + Math.sin(a)*rr;
+    i === 0 ? ctx.moveTo(sx, sy) : ctx.lineTo(sx, sy);
+  }
+  ctx.closePath();
+}
+function drawBackground(){
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#160a3d'); g.addColorStop(0.55, '#0b0620'); g.addColorStop(1, '#1c0533');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  // stars in the sky (deterministic twinkle)
+  for (let i = 0; i < 90; i++) {
+    const sx = (i*97.3) % W, sy = (i*173.7) % 1500;
+    const tw = 0.35 + 0.65*Math.abs(Math.sin(G.frame*0.02 + i));
+    ctx.globalAlpha = tw*0.9; ctx.fillStyle = '#ffffff';
+    ctx.beginPath(); ctx.arc(sx, sy, (i%3)+1, 0, Math.PI*2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  // moon
+  ctx.fillStyle = '#ffe9a8'; ctx.beginPath(); ctx.arc(880, 210, 86, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#f5cf6e'; ctx.beginPath(); ctx.arc(852, 190, 18, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(905, 235, 12, 0, Math.PI*2); ctx.fill();
+  // ground glow
+  ctx.fillStyle = 'rgba(255,77,196,0.10)'; ctx.fillRect(0, H-300, W, 300);
+}
+function drawCatcher(){
+  const x = G.px, y = G.py;
+  ctx.save(); ctx.translate(x, y);
+  // rocket bucket
+  ctx.fillStyle = '#ff4dc4';
+  ctx.beginPath(); ctx.moveTo(-G.pw/2, -30); ctx.lineTo(G.pw/2, -30);
+  ctx.lineTo(G.pw/2 - 26, 46); ctx.lineTo(-G.pw/2 + 26, 46); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#ff8ad8'; ctx.fillRect(-G.pw/2, -30, G.pw, 16);
+  // flame
+  const fl = 26 + Math.sin(G.frame*0.5)*10;
+  ctx.fillStyle = '#ffb703';
+  ctx.beginPath(); ctx.moveTo(-52, 46); ctx.lineTo(0, 46+fl+26); ctx.lineTo(52, 46); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#fff3b0';
+  ctx.beginPath(); ctx.moveTo(-26, 46); ctx.lineTo(0, 46+fl); ctx.lineTo(26, 46); ctx.closePath(); ctx.fill();
+  // eyes on the bucket
+  ctx.fillStyle = '#191419';
+  ctx.beginPath(); ctx.arc(-42, -6, 11, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(42, -6, 11, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath(); ctx.arc(-38, -10, 4, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(46, -10, 4, 0, Math.PI*2); ctx.fill();
+  ctx.restore();
+}
+function drawItems(){
+  for (const it of G.items) {
+    ctx.save(); ctx.translate(it.x, it.y); ctx.rotate(it.rot);
+    if (it.kind === 'star') {
+      ctx.fillStyle = '#ffd60a'; starPath(0, 0, it.r, 0, 5); ctx.fill();
+      ctx.fillStyle = '#fff3b0'; starPath(0, 0, it.r*0.55, 0, 5); ctx.fill();
+    } else if (it.kind === 'gem') {
+      ctx.fillStyle = '#4cc9f0';
+      ctx.beginPath(); ctx.moveTo(0, -it.r); ctx.lineTo(it.r*0.8, 0); ctx.lineTo(0, it.r);
+      ctx.lineTo(-it.r*0.8, 0); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#b8ecff'; ctx.beginPath(); ctx.moveTo(0, -it.r*0.5);
+      ctx.lineTo(it.r*0.4, 0); ctx.lineTo(0, it.r*0.5); ctx.lineTo(-it.r*0.4, 0); ctx.closePath(); ctx.fill();
+    } else {
+      ctx.fillStyle = '#ef233c';
+      ctx.beginPath(); ctx.arc(0, 0, it.r, 0, Math.PI*2); ctx.fill();
+      ctx.fillStyle = '#8d0801';
+      ctx.beginPath(); ctx.arc(-it.r*0.3, -it.r*0.25, it.r*0.28, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(it.r*0.35, it.r*0.3, it.r*0.2, 0, Math.PI*2); ctx.fill();
+      // spikes
+      ctx.fillStyle = '#ff6b6b';
+      for (let s = 0; s < 8; s++) {
+        const a = s*Math.PI/4;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a)*it.r*0.9, Math.sin(a)*it.r*0.9);
+        ctx.lineTo(Math.cos(a+0.22)*it.r*1.25, Math.sin(a+0.22)*it.r*1.25);
+        ctx.lineTo(Math.cos(a+0.44)*it.r*0.9, Math.sin(a+0.44)*it.r*0.9);
+        ctx.closePath(); ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+}
+function drawHUD(){
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#ffffff'; ctx.font = '900 64px system-ui, sans-serif';
+  ctx.fillText('SCORE  ' + G.score, W/2, 84);
+  // lives
+  for (let i = 0; i < 3; i++) {
+    ctx.fillStyle = i < G.lives ? '#ff4d6d' : 'rgba(255,255,255,0.18)';
+    ctx.beginPath(); ctx.arc(80 + i*78, 170, 26, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = i < G.lives ? '#ffffff' : 'rgba(255,255,255,0.25)';
+    ctx.font = '900 34px system-ui, sans-serif';
+    ctx.fillText('♥', 80 + i*78, 172);
+  }
+  if (G.combo >= 3) {
+    ctx.fillStyle = '#ffd60a'; ctx.font = '900 52px system-ui, sans-serif';
+    ctx.fillText('COMBO x' + G.combo, W - 210, 172);
+  }
+  ctx.fillStyle = '#4cc9f0'; ctx.font = '900 44px system-ui, sans-serif';
+  ctx.fillText('★ STAR SNATCH ★', W/2, 248);
+  if (G.msgT > 0) {
+    ctx.globalAlpha = Math.min(1, G.msgT/18);
+    ctx.fillStyle = '#ffd60a'; ctx.font = '900 76px system-ui, sans-serif';
+    ctx.fillText(G.msg, W/2, 560);
+    ctx.globalAlpha = 1;
+  }
+}
+function drawTitle(){
+  ctx.fillStyle = 'rgba(11,6,32,0.55)'; ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffd60a'; ctx.font = '900 150px system-ui, sans-serif';
+  ctx.fillText('STAR', W/2, 620);
+  ctx.fillText('SNATCH', W/2, 780);
+  ctx.fillStyle = '#ffffff'; ctx.font = '700 54px system-ui, sans-serif';
+  ctx.fillText('Catch the stars. Dodge the meteors.', W/2, 950);
+  ctx.fillStyle = '#4cc9f0'; ctx.font = '700 52px system-ui, sans-serif';
+  ctx.fillText('◀ ▶  or  A / D  to move', W/2, 1060);
+  ctx.fillStyle = '#ff4dc4'; ctx.font = '900 72px system-ui, sans-serif';
+  const pulse = 1 + Math.sin(G.frame*0.08)*0.06;
+  ctx.save(); ctx.translate(W/2, 1240); ctx.scale(pulse, pulse);
+  ctx.fillText('TAP TO PLAY', 0, 0); ctx.restore();
+  ctx.fillStyle = 'rgba(255,255,255,0.65)'; ctx.font = '600 40px system-ui, sans-serif';
+  ctx.fillText('3 lives · stars +10 · gems +50', W/2, 1380);
+  ctx.fillText('made from ONE prompt by an AI agent', W/2, 1460);
+}
+function drawOver(){
+  ctx.fillStyle = 'rgba(11,6,32,0.72)'; ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ff4d6d'; ctx.font = '900 130px system-ui, sans-serif';
+  ctx.fillText('GAME OVER', W/2, 700);
+  ctx.fillStyle = '#ffffff'; ctx.font = '900 96px system-ui, sans-serif';
+  ctx.fillText('SCORE  ' + G.score, W/2, 880);
+  if (G.score >= G.best && G.score > 0) {
+    ctx.fillStyle = '#ffd60a'; ctx.font = '900 60px system-ui, sans-serif';
+    ctx.fillText('★ NEW BEST! ★', W/2, 1000);
+  }
+  ctx.fillStyle = '#4cc9f0'; ctx.font = '900 68px system-ui, sans-serif';
+  ctx.fillText('TAP TO PLAY AGAIN', W/2, 1180);
+}
+function draw(){
+  ctx.save();
+  if (G.shake > 0.5) ctx.translate((rnd()-0.5)*G.shake, (rnd()-0.5)*G.shake);
+  drawBackground();
+  if (G.mode !== 'title') { drawItems(); drawCatcher(); drawHUD(); }
+  if (G.mode === 'title') drawTitle();
+  if (G.mode === 'over') drawOver();
+  if (G.flash > 0) { ctx.fillStyle = 'rgba(239,35,60,' + (G.flash/14*0.45) + ')'; ctx.fillRect(0, 0, W, H); }
+  ctx.restore();
+}
+function loop(){ update(); draw(); requestAnimationFrame(loop); }
+addEventListener('keydown', e => {
+  G.keys[e.key] = true;
+  if (['ArrowLeft','ArrowRight',' '].includes(e.key)) e.preventDefault();
+  if (G.mode !== 'playing' && (e.key === ' ' || e.key === 'Enter')) startGame();
+});
+addEventListener('keyup', e => { G.keys[e.key] = false; });
+function press(x){
+  if (G.mode !== 'playing') { startGame(); return; }
+  G.pointerX = x;
+}
+cv.addEventListener('pointerdown', e => { const r = cv.getBoundingClientRect(); press((e.clientX - r.left) * (W / r.width)); });
+addEventListener('pointermove', e => { if (G.pointerX !== null) { const r = cv.getBoundingClientRect(); G.pointerX = (e.clientX - r.left) * (W / r.width); } });
+addEventListener('pointerup', () => { G.pointerX = null; });
+window.__game = G;   // exposed for the playtest harness
+if (G.auto) startGame();
+loop();
+</script>
+</body>
+</html>
